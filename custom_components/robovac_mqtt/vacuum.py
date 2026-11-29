@@ -22,6 +22,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_platform
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.issue_registry import (
@@ -100,6 +101,30 @@ def _rooms_to_attributes(rooms: list[dict[str, Any]] | None) -> list[dict[str, A
 def _segment_name_map(segments: list[Segment]) -> dict[str, str]:
     """Return comparable segment id-to-name mapping."""
     return {segment.id: segment.name for segment in segments}
+
+
+def _rooms_to_segments(
+    rooms: list[dict[str, Any]], map_id: int | None = None, group: str | None = None
+) -> list[Segment]:
+    """Build segments from a room list; ids are ``<map>:<room>`` when map_id is given."""
+    prefix = f"{map_id}:" if map_id else ""
+    return [
+        Segment(
+            id=f"{prefix}{room['id']}",
+            name=room.get("name") or f"Room {room['id']}",
+            group=group,
+        )
+        for room in rooms
+        if "id" in room
+    ]
+
+
+def _split_segment_id(segment_id: Any) -> tuple[int | None, int]:
+    """Split ``<map>:<room>`` into (map id, room id); a plain id has no map."""
+    if isinstance(segment_id, str) and ":" in segment_id:
+        map_part, room_part = segment_id.split(":", 1)
+        return int(map_part), int(room_part)
+    return None, int(segment_id)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -243,6 +268,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                 self._check_for_segment_changes,
             )
         )
+        self._check_for_segment_changes()
 
     def _initialize_last_seen_segments(self) -> None:
         """Initialize last seen segments if not already stored and segments are available."""
@@ -257,21 +283,53 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                 )
 
     def _get_room_segments(self) -> list[Segment]:
-        """Return segments derived from the latest mapped rooms."""
-        rooms = self.coordinator.data.rooms or []
+        """Return the segments of every known map, or the active rooms if no map id."""
+        active = self.coordinator.data.map_id
+        if not active:
+            return _rooms_to_segments(self.coordinator.data.rooms or [])
+        maps = dict(self.coordinator.map_rooms)
+        if self.coordinator.data.rooms:
+            maps[active] = self.coordinator.data.rooms
         return [
-            Segment(id=str(room["id"]), name=room.get("name") or f"Room {room['id']}")
-            for room in rooms
-            if "id" in room
+            segment
+            for map_id, rooms in sorted(maps.items())
+            for segment in _rooms_to_segments(rooms, map_id, self._map_name(map_id))
         ]
+
+    def _map_name(self, map_id: int) -> str:
+        """Return a map's friendly name, or ``Map <id>``."""
+        return self.coordinator.last_seen_maps.get(map_id) or f"Map {map_id}"
+
+    def _resolve_room_id(self, segment_id: Any, maps: set[int]) -> int:
+        """Return the room id of a plain or map-qualified id, collecting its map."""
+        map_id, room_id = _split_segment_id(segment_id)
+        maps.add(self.coordinator.data.map_id if map_id is None else map_id)
+        return room_id
+
+    def _check_active_map(self, maps: set[int]) -> None:
+        """Refuse rooms of another map: room ids collide between maps."""
+        if len(maps) > 1:
+            names = ", ".join(self._map_name(m) for m in sorted(maps))
+            raise HomeAssistantError(
+                f"The rooms are on several maps ({names}); clean one map at a time"
+            )
+        active = self.coordinator.data.map_id
+        if maps and maps != {active}:
+            target = next(iter(maps))
+            raise HomeAssistantError(
+                f"{self.coordinator.device_name} is on {self._map_name(active)}, "
+                f"not {self._map_name(target)}; switch the map first"
+            )
 
     def _get_extra_room_attributes(self) -> list[dict[str, str]]:
         """Return room attributes derived from current segments."""
         return _rooms_to_attributes(self.coordinator.data.rooms)
 
     def _get_extra_segment_attributes(self) -> list[dict[str, Any]]:
-        """Return segment attributes derived from current segments."""
-        return _segments_to_attributes(self._get_room_segments())
+        """Return segment attributes of the active map's rooms (plain ids)."""
+        return _segments_to_attributes(
+            _rooms_to_segments(self.coordinator.data.rooms or [])
+        )
 
     def _get_segments_issue_id(self) -> str:
         """Return the repair issue id for segment changes."""
@@ -376,14 +434,18 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
             # Extract and validate IDs for the clean command
             room_ids: list[int] = []
             valid_rooms: list[dict[str, Any]] = []
+            maps: set[int] = set()
             for r in rooms_config:
                 if not isinstance(r, dict) or "id" not in r:
                     continue
                 try:
-                    room_ids.append(int(r["id"]))
-                    valid_rooms.append(r)
+                    room_id = self._resolve_room_id(r["id"], maps)
                 except (ValueError, TypeError):
                     _LOGGER.warning("Skipping room with invalid id: %s", r.get("id"))
+                    continue
+                room_ids.append(room_id)
+                valid_rooms.append({**r, "id": room_id})
+            self._check_active_map(maps)
 
             if not room_ids:
                 return
@@ -403,11 +465,13 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         if isinstance(raw_ids, (int, float, str)):
             raw_ids = [raw_ids]  # a single id, as in `room_ids: 3`
         room_ids = []
+        maps = set()
         for rid in raw_ids:
             try:
-                room_ids.append(int(rid))
+                room_ids.append(self._resolve_room_id(rid, maps))
             except (ValueError, TypeError):
                 _LOGGER.warning("Skipping room with invalid id: %s", rid)
+        self._check_active_map(maps)
 
         if not room_ids:
             return
@@ -499,16 +563,7 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
 
     async def async_clean_segments(self, segment_ids: list[str], **kwargs: Any) -> None:
         """Clean specific segments with current custom parameters."""
-        room_ids = [
-            int(segment_id) for segment_id in segment_ids if segment_id.isdigit()
-        ]
-
-        if not room_ids:
-            return
-
-        # Use the same room_clean handling logic that supports custom parameters
-        params = {"room_ids": room_ids}
-        await self._async_handle_room_clean(params)
+        await self._async_handle_room_clean({"room_ids": segment_ids})
 
     async def async_room_at_point(self, x: float, y: float) -> ServiceResponse:
         """Resolve which room sits under a normalized (0-1) point on the rendered map.
@@ -815,6 +870,8 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
             # Cannot create issues without config entry
             return
         current_segments = self._get_room_segments()
+        if self._migrate_plain_segments(current_segments):
+            return
         last_seen = self.stored_last_seen_segments
 
         if last_seen is None:
@@ -832,14 +889,70 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
 
         # Compare segment IDs and names
         current_dict = _segment_name_map(current_segments)
-        last_dict = _segment_name_map(last_seen)
 
-        if current_dict != last_dict:
+        if current_dict == _segment_name_map(last_seen):
+            async_delete_issue(
+                hass=self.coordinator.hass,
+                domain=DOMAIN,
+                issue_id=self._get_segments_issue_id(),
+            )
+        elif current_dict == _segment_name_map(self._registry_last_seen_segments()):
+            self._store_last_seen_segments(current_segments)
+        else:
             _LOGGER.info(
                 "Segment changes detected for %s: creating repair issue",
                 self.coordinator.device_name,
             )
             self.async_create_segments_issue()
+
+    def _vacuum_options(self) -> dict[str, Any]:
+        """Return HA core's vacuum options (area mapping) of this entity."""
+        if self.registry_entry is None:
+            return {}
+        return dict(self.registry_entry.options.get("vacuum", {}))
+
+    def _registry_last_seen_segments(self) -> list[Segment]:
+        """Return the segments the user last mapped to areas in HA."""
+        return _deserialize_segments(
+            self._vacuum_options().get("last_seen_segments") or []
+        )
+
+    @callback
+    def _migrate_plain_segments(self, current_segments: list[Segment]) -> bool:
+        """Move plain room ids (mapped segments and baseline) onto ``<map>:<room>``.
+
+        Plain ids were the rooms of the map active at mapping time, so they are only
+        migrated once that map is active again with the same rooms.
+        """
+        active = self.coordinator.data.map_id
+        reference = (
+            self._registry_last_seen_segments() or self.stored_last_seen_segments
+        )
+        if (
+            not active
+            or not reference
+            or any(":" in segment.id for segment in reference)
+            or _segment_name_map(reference)
+            != _segment_name_map(_rooms_to_segments(self.coordinator.data.rooms or []))
+        ):
+            return False
+        options = self._vacuum_options()
+        if mapping := options.get("area_mapping"):
+            options["area_mapping"] = {
+                area: [sid if ":" in sid else f"{active}:{sid}" for sid in sids]
+                for area, sids in mapping.items()
+            }
+            options["last_seen_segments"] = _serialize_segments(current_segments)
+            er.async_get(self.hass).async_update_entity_options(
+                self.entity_id, "vacuum", options
+            )
+            _LOGGER.info(
+                "Migrated area mapping of %s to map %s segment ids",
+                self.coordinator.device_name,
+                active,
+            )
+        self._store_last_seen_segments(current_segments)
+        return True
 
     @callback
     def _store_last_seen_segments(self, segments: list[Segment]) -> None:

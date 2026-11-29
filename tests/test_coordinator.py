@@ -261,6 +261,55 @@ async def test_async_forget_map_prunes_and_persists(mock_hass, mock_login):
     coordinator.async_update_listeners.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_map_rooms_are_remembered_per_map_and_round_trip_storage(
+    mock_hass, mock_login
+):
+    """Each active map's rooms are kept when the map changes and survive a restart;
+    an empty room list (mid map switch) never overwrites a known map."""
+    device_info = {"deviceId": "test_id", "deviceModel": "T2080A", "deviceName": "S1"}
+    coordinator = EufyCleanCoordinator(mock_hass, mock_login, device_info)
+    stored: dict = {}
+    coordinator._store = MagicMock()
+    coordinator._store.async_load = AsyncMock(side_effect=lambda: dict(stored))
+    coordinator._store.async_save = AsyncMock(side_effect=stored.update)
+    mock_hass.async_create_task = MagicMock(side_effect=lambda coro: coro)
+
+    floor_2 = [{"id": 0, "name": "Schlafzimmer"}, {"id": 4, "name": "Klo"}]
+    floor_1 = [{"id": 0, "name": "Room 1"}]
+    with patch("custom_components.robovac_mqtt.coordinator.async_dispatcher_send"):
+        for map_id, rooms in ((2, floor_2), (1, []), (1, floor_1)):
+            coordinator.data = VacuumState(map_id=map_id, rooms=rooms)
+            coordinator._async_commit_segment_changes(None)
+            for call in mock_hass.async_create_task.call_args_list:
+                await call.args[0]
+            mock_hass.async_create_task.reset_mock()
+
+    assert coordinator.map_rooms == {2: floor_2, 1: floor_1}
+    assert stored["map_rooms"] == {"2": floor_2, "1": floor_1}
+
+    restarted = EufyCleanCoordinator(mock_hass, mock_login, device_info)
+    restarted._store = coordinator._store
+    await restarted.async_load_storage()
+    assert restarted.map_rooms == {2: floor_2, 1: floor_1}
+
+
+@pytest.mark.asyncio
+async def test_async_forget_map_drops_its_rooms(mock_hass, mock_login):
+    """Forgetting a map also drops its remembered rooms (and so its segments)."""
+    device_info = {"deviceId": "test_id", "deviceModel": "T2080A", "deviceName": "S1"}
+    coordinator = EufyCleanCoordinator(mock_hass, mock_login, device_info)
+    coordinator.map_rooms = {1: [{"id": 0, "name": "Room 1"}], 2: []}
+    coordinator.async_save_map_rooms = AsyncMock()
+    coordinator.async_save_maps = AsyncMock()
+    coordinator.async_update_listeners = MagicMock()
+
+    assert await coordinator.async_forget_map(1) is True
+    assert coordinator.map_rooms == {2: []}
+    coordinator.async_save_map_rooms.assert_awaited_once()
+    coordinator.async_save_maps.assert_not_awaited()
+
+
 def test_handle_mqtt_message_seeds_startup_map(mock_hass, mock_login):
     """The map active at STARTUP is persisted even though it never arrives as a
     map_id 'change' — regression for the selector dropping it after a switch."""

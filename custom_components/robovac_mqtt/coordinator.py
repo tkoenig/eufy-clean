@@ -161,6 +161,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         # Discovered saved maps {cloud_mapid: name}, learned from MapDescription
         # frames on the biz/ stream and persisted; backs the Active Map selector.
         self.last_seen_maps: dict[int, str] = {}
+        self.map_rooms: dict[int, list[dict[str, Any]]] = {}
         self._store = Store(hass, 1, f"{DOMAIN}.{self.device_id}")
         self._map_data_chan_id: int | None = None
         self._map_data: MapData | None = None
@@ -423,6 +424,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                         received_fields=self.data.received_fields | {"rooms", "map_id"},
                     )
                 )
+                self._remember_map_id(state.map_id)
                 if self._segment_update_cancel:
                     self._segment_update_cancel()
                 self._segment_update_cancel = async_call_later(
@@ -974,7 +976,15 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
     def _async_commit_segment_changes(self, _now: Any) -> None:
         """Commit segment changes."""
         self._segment_update_cancel = None
+        self._remember_map_rooms()
         async_dispatcher_send(self.hass, f"{DOMAIN}_{self.device_id}_rooms_updated")
+
+    def _remember_map_rooms(self) -> None:
+        """Record the active map's room list into ``map_rooms`` and persist it."""
+        map_id, rooms = self.data.map_id, self.data.rooms
+        if map_id and map_id > 0 and rooms and self.map_rooms.get(map_id) != rooms:
+            self.map_rooms[map_id] = rooms
+            self.hass.async_create_task(self.async_save_map_rooms())
 
     def _notify_error(self, code: int, message: str) -> None:
         """Fire error notifications through configured channels."""
@@ -1163,6 +1173,9 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self.last_seen_maps = {
                 int(k): v for k, v in (data.get("last_seen_maps") or {}).items()
             }
+            self.map_rooms = {
+                int(k): v for k, v in (data.get("map_rooms") or {}).items()
+            }
             if map_b64 := data.get("map_image_png"):
                 self.map_image = base64.b64decode(map_b64)
                 _LOGGER.debug(
@@ -1277,18 +1290,29 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self.device_name,
         )
 
+    async def async_save_map_rooms(self) -> None:
+        """Persist the per-map room lists to storage."""
+        data = await self._store.async_load() or {}
+        data["map_rooms"] = {str(k): v for k, v in self.map_rooms.items()}
+        await self._store.async_save(data)
+
     async def async_forget_map(self, cloud_mapid: int) -> bool:
-        """Drop a map id from ``last_seen_maps``, persist, and refresh listeners so the
-        Switch Map selector stops offering it.
+        """Drop a map id from ``last_seen_maps`` and ``map_rooms``, persist, and refresh
+        listeners so the Switch Map selector and the segments stop offering it.
 
         For maps that no longer exist on the device — deleted in the app or wiped by a
         factory reset — which otherwise linger forever: the list is learn-as-seen and the
         device exposes no authoritative map list to auto-reconcile against. Local only;
         nothing is sent to the robot. Returns True if a map was removed.
         """
-        if self.last_seen_maps.pop(cloud_mapid, None) is None:
+        rooms = self.map_rooms.pop(cloud_mapid, None)
+        name = self.last_seen_maps.pop(cloud_mapid, None)
+        if rooms is None and name is None:
             return False
-        await self.async_save_maps()
+        if rooms is not None:
+            await self.async_save_map_rooms()
+        if name is not None:
+            await self.async_save_maps()
         self.async_update_listeners()
         _LOGGER.debug("Forgot map %d for %s", cloud_mapid, self.device_name)
         return True

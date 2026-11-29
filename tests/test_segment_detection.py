@@ -415,3 +415,108 @@ async def test_backward_compatibility_no_config_entry():
     # But basic functionality should still work
     assert len(entity._get_room_segments()) == 1
     assert entity._get_room_segments()[0].name == "Kitchen"
+
+
+FLOOR_1 = [{"id": i, "name": f"Room {i + 1}"} for i in range(4)]
+FLOOR_2 = [
+    {"id": 0, "name": "Schlafzimmer"},
+    {"id": 1, "name": "Gang"},
+    {"id": 2, "name": "Badezimmer"},
+    {"id": 3, "name": "Kinderzimmer"},
+    {"id": 4, "name": "Klo"},
+    {"id": 5, "name": "Ankleide"},
+]
+FLOOR_3 = [{"id": 0, "name": "Room 1"}, {"id": 1, "name": "Room 2"}]
+
+
+def _multi_map_entity(coordinator, active, registry_options=None):
+    """An entity on map ``active`` with maps 1-3 remembered."""
+    coordinator.map_rooms = {1: FLOOR_1, 2: FLOOR_2, 3: FLOOR_3}
+    coordinator.last_seen_maps = {2: "Erdgeschoss"}
+    coordinator.data = VacuumState(map_id=active, rooms=coordinator.map_rooms[active])
+    entity = RoboVacMQTTEntity(coordinator, MagicMock())
+    entity.hass = coordinator.hass
+    entity.entity_id = "vacuum.s1"
+    if registry_options is not None:
+        entity.registry_entry = MagicMock(options={"vacuum": registry_options})
+    return entity
+
+
+async def test_segments_cover_every_known_map(mock_coordinator):
+    """Segments of all maps carry map-qualified ids, grouped by map name."""
+    entity = _multi_map_entity(mock_coordinator, 2)
+    mock_coordinator.data.rooms = [*FLOOR_2[:-1], {"id": 5, "name": "Schrank"}]
+
+    segments = await entity.async_get_segments()
+
+    assert [s.id for s in segments] == (
+        [f"1:{i}" for i in range(4)] + [f"2:{i}" for i in range(6)] + ["3:0", "3:1"]
+    )
+    assert {s.group for s in segments} == {"Map 1", "Erdgeschoss", "Map 3"}
+    assert segments[9].name == "Schrank"
+    assert entity.extra_state_attributes["segments"][5] == {"id": 5, "name": "Schrank"}
+
+
+@patch("custom_components.robovac_mqtt.vacuum.async_delete_issue")
+async def test_switching_maps_keeps_segments_and_clears_issue(
+    mock_delete_issue, mock_coordinator
+):
+    """A floor switch is no segment change; matching segments clear the issue."""
+    entity = _multi_map_entity(mock_coordinator, 2)
+    entity._store_last_seen_segments(entity._get_room_segments())
+    await asyncio.sleep(0)
+    mock_delete_issue.reset_mock()
+
+    mock_coordinator.data = VacuumState(map_id=1, rooms=FLOOR_1)
+    with patch.object(entity, "async_create_segments_issue") as mock_create:
+        entity._check_for_segment_changes()
+        mock_create.assert_not_called()
+    mock_delete_issue.assert_called_once()
+
+
+async def test_segments_remapped_in_ha_become_the_baseline(mock_coordinator):
+    """Once the user re-saves the area mapping, the new segments are accepted."""
+    mock_coordinator.last_seen_segments = [{"id": "2:0", "name": "Old", "group": None}]
+    entity = _multi_map_entity(mock_coordinator, 2)
+    entity.registry_entry = MagicMock(
+        options={
+            "vacuum": {"last_seen_segments": _serialize_segments(entity._get_room_segments())}
+        }
+    )
+
+    with patch.object(entity, "async_create_segments_issue") as mock_create:
+        entity._check_for_segment_changes()
+        await asyncio.sleep(0)
+        mock_create.assert_not_called()
+    assert entity.stored_last_seen_segments == entity._get_room_segments()
+
+
+@patch("custom_components.robovac_mqtt.vacuum.er.async_get")
+async def test_plain_area_mapping_migrates_on_its_map(mock_er, mock_coordinator):
+    """Plain ids mapped on map 2 move to ``2:<id>`` once map 2 is active again."""
+    plain = [{"id": str(r["id"]), "name": r["name"], "group": None} for r in FLOOR_2]
+    mock_coordinator.last_seen_segments = plain
+    options = {"area_mapping": {"klo": ["4"], "oben": ["2:1"]}, "last_seen_segments": plain}
+
+    entity = _multi_map_entity(mock_coordinator, 1, options)
+    with patch.object(entity, "async_create_segments_issue") as mock_create:
+        entity._check_for_segment_changes()
+        mock_create.assert_called_once()
+    mock_er.return_value.async_update_entity_options.assert_not_called()
+
+    mock_coordinator.data = VacuumState(map_id=2, rooms=FLOOR_2)
+    with patch.object(entity, "async_create_segments_issue") as mock_create:
+        entity._check_for_segment_changes()
+        await asyncio.sleep(0)
+        mock_create.assert_not_called()
+
+    current = entity._get_room_segments()
+    mock_er.return_value.async_update_entity_options.assert_called_once_with(
+        "vacuum.s1",
+        "vacuum",
+        {
+            "area_mapping": {"klo": ["2:4"], "oben": ["2:1"]},
+            "last_seen_segments": _serialize_segments(current),
+        },
+    )
+    assert entity.stored_last_seen_segments == current

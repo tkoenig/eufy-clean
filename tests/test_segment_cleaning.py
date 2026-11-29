@@ -7,6 +7,7 @@ custom cleaning parameters when cleaning segments.
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.robovac_mqtt.models import VacuumState
 from custom_components.robovac_mqtt.vacuum import RoboVacMQTTEntity
@@ -157,3 +158,50 @@ async def test_async_clean_segments_with_map_id(vacuum_entity, mock_coordinator)
     calls = mock_coordinator.async_send_command.call_args_list
     assert isinstance(calls[0][0][0], dict)  # room_custom call
     assert isinstance(calls[1][0][0], dict)  # room_clean call
+
+
+async def test_map_qualified_segments_clean_the_active_map(
+    vacuum_entity, mock_coordinator
+):
+    """``<map>:<room>`` ids of the active map clean those rooms like plain ids."""
+    mock_coordinator.data.received_fields = set()
+    mock_coordinator.data.fan_speed = None
+    mock_coordinator.data.cleaning_mode = None
+
+    await vacuum_entity.async_clean_segments(["1:3", "2"])
+
+    mock_coordinator.build_device_command.assert_called_once_with(
+        "room_clean", room_ids=[3, 2], map_id=mock_coordinator.resolve_map_id()
+    )
+
+
+@pytest.mark.parametrize(
+    ("segment_ids", "message"),
+    [
+        (["2:3"], "is on Map 1, not Map 2"),
+        (["1:3", "2:0"], "several maps"),
+    ],
+)
+async def test_segments_of_another_map_are_refused(
+    vacuum_entity, mock_coordinator, segment_ids, message
+):
+    """Room ids collide between maps, so other or mixed maps never clean."""
+    mock_coordinator.last_seen_maps = {}
+
+    with pytest.raises(HomeAssistantError, match=message):
+        await vacuum_entity.async_clean_segments(segment_ids)
+    with pytest.raises(HomeAssistantError, match=message):
+        await vacuum_entity.async_send_command(
+            "room_clean", params={"rooms": [{"id": s} for s in segment_ids]}
+        )
+    mock_coordinator.async_send_command.assert_not_called()
+
+
+async def test_room_config_accepts_map_qualified_ids(vacuum_entity, mock_coordinator):
+    """Per-room settings reach the robot with the plain room id."""
+    await vacuum_entity.async_send_command(
+        "room_clean", params={"rooms": [{"id": "1:2", "fan_speed": "Max"}]}
+    )
+
+    custom_call = mock_coordinator.build_device_command.call_args_list[0]
+    assert custom_call.kwargs["room_config"] == [{"id": 2, "fan_speed": "Max"}]
