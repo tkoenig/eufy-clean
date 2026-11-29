@@ -517,6 +517,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 # Calculate new state based on connection
                 prev_activity = self.data.activity
                 new_state, changes = self._parse_dps(dps)
+                if self.p2p is not None:
+                    new_state = replace(
+                        new_state, map_id=self.data.map_id, rooms=self.data.rooms
+                    )
+                    changes.pop("map_id", None)
+                    changes.pop("rooms", None)
 
                 if "error_code" in changes:
                     if new_state.error_code != 0:
@@ -617,7 +623,8 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 # map_id rides this DPS path reliably (the signal the Active Map sensor
                 # tracks); the friendly name is layered in from the biz MapDescription
                 # stream when seen, else the option shows as "Map (ID: <id>)".
-                self._remember_map_id(new_state.map_id)
+                if self.p2p is None:
+                    self._remember_map_id(new_state.map_id)
 
                 self.async_set_updated_data(state_to_publish)
 

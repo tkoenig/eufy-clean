@@ -364,6 +364,34 @@ def test_handle_mqtt_message_switch_keeps_prior_map(mock_hass, mock_login):
     assert coordinator.last_seen_maps == {4: "", 6: ""}
 
 
+def test_handle_mqtt_message_keeps_p2p_map_over_dps_cloud_map_id(
+    mock_hass, mock_login
+):
+    """With a P2P feed, the MAP_DATA DPS (cloud map id 2159 on the S1 Pro) neither
+    replaces the P2P map id and rooms nor lands in the map list."""
+    device_info = {"deviceId": "test_id", "deviceModel": "T2080A", "deviceName": "S1"}
+    coordinator = EufyCleanCoordinator(mock_hass, mock_login, device_info)
+    coordinator.p2p = MagicMock()
+    p2p_rooms = [{"id": 0, "name": "Klo"}]
+    coordinator.data = VacuumState(map_id=2, rooms=p2p_rooms)
+    coordinator.async_set_updated_data = MagicMock()
+    coordinator.async_save_maps = MagicMock()
+
+    dps_state = VacuumState(map_id=2159, rooms=[{"id": 0, "name": "Room 0"}])
+    with patch(
+        "custom_components.robovac_mqtt.coordinator.update_state",
+        return_value=(dps_state, {"map_id": 2159, "rooms": dps_state.rooms}),
+    ), patch(
+        "custom_components.robovac_mqtt.coordinator.async_call_later"
+    ) as call_later:
+        coordinator._handle_mqtt_message(b'{"payload": {"data": {"165": "x"}}}')
+
+    published = coordinator.async_set_updated_data.call_args.args[0]
+    assert (published.map_id, published.rooms) == (2, p2p_rooms)
+    assert coordinator.last_seen_maps == {}
+    call_later.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_async_send_command(mock_hass, mock_login):
     """Test sending commands."""
