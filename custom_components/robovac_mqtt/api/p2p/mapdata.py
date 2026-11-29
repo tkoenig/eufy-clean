@@ -66,6 +66,7 @@ class P2PMap:
     """Everything the P2P channel has told us about the current map."""
 
     map_id: int = 0
+    name: str = ""
     width: int = 0
     height: int = 0
     origin_x: int = 0
@@ -163,6 +164,9 @@ class P2PMapDecoder:
             # can precede its bitmap, so never combine it with the previous map.
             s = self.state = P2PMap()
             self._path_snapshot_pending = True
+            changed.add(CHANGED_ROOMS)
+        if info.name.strip() and info.name.strip() != s.name:
+            s.name = info.name.strip()
             changed.add(CHANGED_ROOMS)
 
         geometry = (info.map_id, info.map_width, info.map_height, info.origin.x, info.origin.y)

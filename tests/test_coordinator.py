@@ -232,6 +232,12 @@ def test_remember_map_id_seeds_and_dedupes(mock_hass, mock_login):
     assert coordinator.last_seen_maps == {4: ""}
     assert coordinator.async_save_maps.call_count == 1
 
+    # A name fills in once and is never blanked by an id-only sighting.
+    coordinator._remember_map_id(4, "Oben")
+    coordinator._remember_map_id(4)
+    assert coordinator.last_seen_maps == {4: "Oben"}
+    assert coordinator.async_save_maps.call_count == 2
+
 
 @pytest.mark.asyncio
 async def test_async_forget_map_prunes_and_persists(mock_hass, mock_login):

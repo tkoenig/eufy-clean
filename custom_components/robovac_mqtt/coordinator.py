@@ -414,6 +414,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                 self.map_image = None
                 async_dispatcher_send(self.hass, f"{DOMAIN}_{self.device_id}_map_updated")
         if CHANGED_ROOMS in changed:
+            self._remember_map_id(state.map_id, state.name)
             rooms = [{"id": r["id"], "name": r["name"] or f"Room {r['id'] + 1}"} for r in state.rooms]
             if rooms != self.data.rooms or state.map_id != self.data.map_id:
                 self.async_set_updated_data(
@@ -424,7 +425,6 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
                         received_fields=self.data.received_fields | {"rooms", "map_id"},
                     )
                 )
-                self._remember_map_id(state.map_id)
                 if self._segment_update_cancel:
                     self._segment_update_cancel()
                 self._segment_update_cancel = async_call_later(
@@ -1265,9 +1265,10 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
             self.device_name,
         )
 
-    def _remember_map_id(self, map_id: int | None) -> None:
-        """Record a visited map id into ``last_seen_maps`` (id-only; the friendly name
-        is layered in later from the biz ``MapDescription`` stream) and persist it.
+    def _remember_map_id(self, map_id: int | None, name: str = "") -> None:
+        """Record a visited map id into ``last_seen_maps`` and persist it, with the
+        friendly name when known (P2P ``MapInfo.name``; on MQTT it is layered in later
+        from the biz ``MapDescription`` stream). A known name is never blanked.
 
         The single path both a live DPS ``map_id`` change and the map active at startup
         go through. The startup map never arrives as a "change", so seeding the current
@@ -1275,8 +1276,12 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         away. No-op for a missing / non-positive id or one already known, so it is cheap
         to call on every state update.
         """
-        if map_id and map_id > 0 and map_id not in self.last_seen_maps:
-            self.last_seen_maps[map_id] = ""
+        if not map_id or map_id <= 0:
+            return
+        if map_id not in self.last_seen_maps or (
+            name and self.last_seen_maps[map_id] != name
+        ):
+            self.last_seen_maps[map_id] = name or self.last_seen_maps.get(map_id, "")
             self.hass.async_create_task(self.async_save_maps())
 
     async def async_save_maps(self) -> None:

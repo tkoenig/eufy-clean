@@ -361,6 +361,11 @@ def test_decoder_builds_map_rooms_zones_target_obstacles():
     assert dec.apply("map.bin.stream", rooms) == {CHANGED_ROOMS}
     assert [(r["id"], r["name"]) for r in dec.state.rooms] == [(0, "Kitchen"), (1, "")]
 
+    named = _rooms_msg((0, "Kitchen "), (1, ""))
+    named.map_info.name = "Unten "
+    assert dec.apply("map.bin.stream", _delimited(named)) == {CHANGED_ROOMS}
+    assert dec.state.name == "Unten"
+
     zones = _map_msg(MapInfo.RESTRICT_ZONES)
     wall = zones.map_info.restricted_zones.virtual_walls.add()
     wall.p0.x, wall.p1.x = 1, 2

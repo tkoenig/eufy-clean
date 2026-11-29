@@ -293,6 +293,7 @@ class P2PMapFeed:
         s = self.state
         return {
             "map_id": s.map_id,
+            "name": s.name,
             "width": s.width,
             "height": s.height,
             "origin": [s.origin_x, s.origin_y],
@@ -321,6 +322,7 @@ class P2PMapFeed:
         try:
             s = P2PMap(
                 map_id=data["map_id"],
+                name=data.get("name", ""),
                 width=data["width"],
                 height=data["height"],
                 origin_x=data["origin"][0],

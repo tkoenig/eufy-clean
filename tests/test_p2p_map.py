@@ -159,6 +159,7 @@ def test_feed_dump_restore_roundtrip(hass):
     feed = _feed(hass)
     feed.decoder.state = P2PMap(
         map_id=1,
+        name="Unten",
         width=4,
         height=3,
         origin_x=-10,
@@ -178,7 +179,7 @@ def test_feed_dump_restore_roundtrip(hass):
     restored = other.state
     original = feed.state
     for attr in (
-        "map_id", "width", "height", "origin_x", "origin_y", "docks", "outline",
+        "map_id", "name", "width", "height", "origin_x", "origin_y", "docks", "outline",
         "rooms", "obstacles", "virtual_walls", "forbidden_zones", "path", "pose",
     ):
         assert getattr(restored, attr) == getattr(original, attr), attr
@@ -213,17 +214,20 @@ def _local_coordinator(hass, **info_extra) -> EufyCleanCoordinator:
 
 
 @pytest.mark.asyncio
-async def test_coordinator_takes_rooms_and_map_id_from_p2p(hass, fake_session):
+async def test_coordinator_takes_rooms_map_id_and_name_from_p2p(hass, fake_session):
     coordinator = _local_coordinator(hass)
+    rooms = _rooms_msg((0, "Kitchen"), (1, ""))
+    rooms.map_info.name = "Unten"
     fake_session.script = [
         [
             ("map.bin.stream", _delimited(_outline_msg(bytes([2] * 12)))),
-            ("map.bin.stream", _delimited(_rooms_msg((0, "Kitchen"), (1, "")))),
+            ("map.bin.stream", _delimited(rooms)),
         ]
     ]
     with patch.object(coordinator, "_rerender_map") as rerender:
         coordinator._start_p2p_feed()
         await _until(lambda: coordinator.data.rooms)
+        assert coordinator.last_seen_maps == {1: "Unten"}
         assert coordinator.data.rooms == [
             {"id": 0, "name": "Kitchen"},
             {"id": 1, "name": "Room 2"},
