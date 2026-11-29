@@ -141,7 +141,7 @@ When rooms are added, removed, or renamed, the integration raises a **Repair iss
 ### Multiple Floors (Maps)
 The integration remembers the rooms of every map once it has been active, so HA's **Clean areas** offers the rooms of all floors, grouped by map (`Map <id>` unless the map name is known). Segment ids are `<map id>:<room id>` (e.g. `2:4`), because room ids repeat on every map; switching maps therefore no longer raises the segment repair issue. Activate each floor once in the Eufy app so its rooms are learned.
 
-The robot only cleans rooms of its **active** map: a clean for another map's rooms fails with "… is on Map X, not Map Y; switch the map first", and one request may not mix maps. Plain room ids (`room_clean`, `app_segment_clean`) still target the active map.
+Cleaning rooms of another known map first switches the robot to that map (`map_load`), waits up to 30 s until it is active with its rooms, then cleans. Carry the robot to that floor first; it re-localizes once it moves. One request may not mix maps, and maps never seen active are refused. Plain room ids (`room_clean`, `app_segment_clean`) still target the active map.
 
 Upgrading: an area mapping made with plain room ids is migrated to `<map>:<room>` ids automatically the next time the map it was made on is active (detected by its room names). If the rooms changed meanwhile, the repair issue stays; re-map the areas once.
 

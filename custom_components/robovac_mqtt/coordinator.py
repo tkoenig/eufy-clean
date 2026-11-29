@@ -1308,6 +1308,33 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         data["map_rooms"] = {str(k): v for k, v in self.map_rooms.items()}
         await self._store.async_save(data)
 
+    async def async_switch_map(self, map_id: int, timeout: float = 30.0) -> None:
+        """Load a saved map and wait until it is active with its rooms."""
+        command = self.build_device_command("map_load", cloud_mapid=map_id)
+        if not command:
+            raise HomeAssistantError(f"{self.device_name} cannot switch maps")
+        loaded = asyncio.Event()
+
+        @callback
+        def _check() -> None:
+            if self.data.map_id == map_id and self.data.rooms:
+                loaded.set()
+
+        remove = self.async_add_listener(_check)
+        try:
+            await self.async_send_command(command)
+            if self.p2p is not None:
+                self.p2p.poke()
+            async with asyncio.timeout(timeout):
+                await loaded.wait()
+        except TimeoutError as err:
+            raise HomeAssistantError(
+                f"{self.device_name} did not switch to map {map_id} "
+                f"within {timeout:.0f} s"
+            ) from err
+        finally:
+            remove()
+
     async def async_forget_map(self, cloud_mapid: int) -> bool:
         """Drop a map id from ``last_seen_maps`` and ``map_rooms``, persist, and refresh
         listeners so the Switch Map selector and the segments stop offering it.

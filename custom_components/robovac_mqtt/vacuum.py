@@ -306,20 +306,23 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         maps.add(self.coordinator.data.map_id if map_id is None else map_id)
         return room_id
 
-    def _check_active_map(self, maps: set[int]) -> None:
-        """Refuse rooms of another map: room ids collide between maps."""
+    async def _async_use_map(self, maps: set[int]) -> None:
+        """Switch to the one known map the rooms are on; room ids collide between maps."""
         if len(maps) > 1:
             names = ", ".join(self._map_name(m) for m in sorted(maps))
             raise HomeAssistantError(
                 f"The rooms are on several maps ({names}); clean one map at a time"
             )
         active = self.coordinator.data.map_id
-        if maps and maps != {active}:
-            target = next(iter(maps))
+        if not maps or maps == {active}:
+            return
+        target = next(iter(maps))
+        if target not in self.coordinator.map_rooms:
             raise HomeAssistantError(
                 f"{self.coordinator.device_name} is on {self._map_name(active)}, "
                 f"not {self._map_name(target)}; switch the map first"
             )
+        await self.coordinator.async_switch_map(target)
 
     def _get_extra_room_attributes(self) -> list[dict[str, str]]:
         """Return room attributes derived from current segments."""
@@ -425,8 +428,6 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
 
     async def _async_handle_room_clean(self, params: dict[str, Any]) -> None:
         """Handle room_clean command with optional custom parameters."""
-        map_id = params.get("map_id") or self.coordinator.resolve_map_id()
-
         # New-style: 'rooms' is a list of dicts with per-room config
         rooms_config = params.get("rooms")
 
@@ -445,10 +446,10 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                     continue
                 room_ids.append(room_id)
                 valid_rooms.append({**r, "id": room_id})
-            self._check_active_map(maps)
-
             if not room_ids:
                 return
+            await self._async_use_map(maps)
+            map_id = params.get("map_id") or self.coordinator.resolve_map_id()
 
             # 1. Configure Room Params (Pass the list of dicts)
             await self._async_send_room_custom(valid_rooms, map_id)
@@ -471,10 +472,10 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
                 room_ids.append(self._resolve_room_id(rid, maps))
             except (ValueError, TypeError):
                 _LOGGER.warning("Skipping room with invalid id: %s", rid)
-        self._check_active_map(maps)
-
         if not room_ids:
             return
+        await self._async_use_map(maps)
+        map_id = params.get("map_id") or self.coordinator.resolve_map_id()
 
         merged_params = self._merge_room_clean_defaults(params)
 

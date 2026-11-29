@@ -316,6 +316,33 @@ async def test_async_forget_map_drops_its_rooms(mock_hass, mock_login):
     coordinator.async_save_maps.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_async_switch_map_waits_for_the_map_and_its_rooms(hass, mock_login):
+    """map_load is sent, then the call returns once the map is active with rooms;
+    a map that never arrives times out with a clear error."""
+    device_info = {"deviceId": "test_id", "deviceModel": "T2080A", "deviceName": "S1"}
+    coordinator = EufyCleanCoordinator(hass, mock_login, device_info)
+    coordinator.p2p = MagicMock()
+    coordinator.data = VacuumState(map_id=2, rooms=[{"id": 0, "name": "Klo"}])
+
+    async def _send(command):
+        assert command == coordinator.build_device_command("map_load", cloud_mapid=1)
+        coordinator.async_set_updated_data(VacuumState(map_id=1, rooms=[]))
+        hass.loop.call_soon(
+            coordinator.async_set_updated_data,
+            VacuumState(map_id=1, rooms=[{"id": 2, "name": "Wohnzimmer"}]),
+        )
+
+    coordinator.async_send_command = AsyncMock(side_effect=_send)
+    await coordinator.async_switch_map(1)
+    coordinator.p2p.poke.assert_called_once()
+
+    coordinator.async_send_command = AsyncMock()
+    with pytest.raises(HomeAssistantError, match="did not switch to map 3"):
+        await coordinator.async_switch_map(3, timeout=0.01)
+    assert not coordinator._listeners
+
+
 def test_handle_mqtt_message_seeds_startup_map(mock_hass, mock_login):
     """The map active at STARTUP is persisted even though it never arrives as a
     map_id 'change' — regression for the selector dropping it after a switch."""

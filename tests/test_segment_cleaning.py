@@ -182,7 +182,7 @@ async def test_map_qualified_segments_clean_the_active_map(
         (["1:3", "2:0"], "several maps"),
     ],
 )
-async def test_segments_of_another_map_are_refused(
+async def test_segments_of_unknown_or_mixed_maps_are_refused(
     vacuum_entity, mock_coordinator, segment_ids, message
 ):
     """Room ids collide between maps, so other or mixed maps never clean."""
@@ -195,6 +195,29 @@ async def test_segments_of_another_map_are_refused(
             "room_clean", params={"rooms": [{"id": s} for s in segment_ids]}
         )
     mock_coordinator.async_send_command.assert_not_called()
+
+
+async def test_segments_of_another_known_map_switch_maps_first(
+    vacuum_entity, mock_coordinator
+):
+    """Rooms of one other known map load that map, then clean with its map id."""
+    mock_coordinator.map_rooms = {1: [], 2: [{"id": 3, "name": "Wohnzimmer"}]}
+    mock_coordinator.data.received_fields = set()
+    mock_coordinator.data.fan_speed = None
+    mock_coordinator.data.cleaning_mode = None
+
+    async def _switch(map_id):
+        mock_coordinator.data.map_id = map_id
+        mock_coordinator.resolve_map_id.return_value = map_id
+
+    mock_coordinator.async_switch_map = AsyncMock(side_effect=_switch)
+
+    await vacuum_entity.async_clean_segments(["2:3"])
+
+    mock_coordinator.async_switch_map.assert_awaited_once_with(2)
+    mock_coordinator.build_device_command.assert_called_once_with(
+        "room_clean", room_ids=[3], map_id=2
+    )
 
 
 async def test_room_config_accepts_map_qualified_ids(vacuum_entity, mock_coordinator):
