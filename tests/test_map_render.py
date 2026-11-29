@@ -7,6 +7,7 @@ from PIL import Image
 
 from custom_components.robovac_mqtt.api.map_render import (
     MapOverlay,
+    _font,
     render_map,
     room_color,
 )
@@ -97,6 +98,14 @@ def test_overlays_draw_robot_dock_path_zones_and_labels():
     # The robot marker is opaque white-ish at its centre.
     cx, cy = round((10 + 0.5) * 10), round((30 - 0.5 - 15) * 10)
     assert _png(busy).getpixel((cx, cy))[3] == 255
+
+
+def test_label_font_has_glyphs_for_accented_room_names():
+    """Room names like "Büro" or "Łazienka" must not render as missing-glyph boxes."""
+    font = _font(20)
+    missing = bytes(font.getmask("\ue000"))
+    for char in "äöüÄÖÜßéèçñåøŁł":
+        assert bytes(font.getmask(char)) != missing, char
 
 
 def test_dot_robot_style():
