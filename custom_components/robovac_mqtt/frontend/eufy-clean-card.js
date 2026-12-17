@@ -101,6 +101,10 @@ class EufyCleanCard extends HTMLElement {
     this._lastRooms = []; // last rendered room list
     this._roomIdKey = null; // signature of the rendered room-ID set (full-rebuild trigger)
     this._tapStart = null; // press origin while detecting a rooms-mode tap
+    this._segments = null; // vacuum/get_segments result: rooms of every known map ("<map>:<room>")
+    this._segSig = null; // signature that triggers a segments refetch
+    this._floor = null; // map id whose rooms are listed (null = active map)
+    this._floorKey = null; // signature of the rendered floor buttons
     // shared
     this._built = false;
     this._dispatching = false; // in-flight send guard (prevents double-dispatch)
@@ -228,6 +232,15 @@ class EufyCleanCard extends HTMLElement {
            300x150 intrinsic size; inset:0 alone does NOT stretch it. */
         .overlay { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
         .overlay[hidden] { display: none; }
+        .floorbar { gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+        .floorbar[hidden] { display: none; }
+        .floorbar:not([hidden]) { display: flex; }
+        .floorbar button { padding: 6px 12px; border-radius: 16px; border: 1px solid var(--divider-color);
+                           background: transparent; color: var(--primary-text-color); cursor: pointer; font: inherit; }
+        .floorbar button.on { background: var(--primary-color); color: var(--text-primary-color, #fff);
+                              border-color: var(--primary-color); font-weight: 500; }
+        .offfloor { padding: 16px 12px; text-align: center; color: var(--secondary-text-color); font-size: 0.9rem; }
+        .offfloor[hidden] { display: none; }
         .nomap { padding: 40px 12px; text-align: center; color: var(--secondary-text-color); font-size: 0.9rem; }
 
         /* Switch Map picker (surfaces the fork's select.<slug>_switch_map) */
@@ -307,6 +320,8 @@ class EufyCleanCard extends HTMLElement {
           <label class="mapbar-label">Map</label>
           <select class="mapswitch"></select>
         </div>
+        <div class="floorbar" hidden></div>
+        <div class="offfloor" hidden>The robot is on another floor. This floor's map shows once it switches; Clean switches the map automatically.</div>
         <div class="map-wrap">
           <img class="map" alt="vacuum map" />
           <svg class="overlay" preserveAspectRatio="none"></svg>
@@ -337,6 +352,8 @@ class EufyCleanCard extends HTMLElement {
       mapbar: this.shadowRoot.querySelector(".mapbar"),
       mapswitch: this.shadowRoot.querySelector(".mapswitch"),
       mapWrap: this.shadowRoot.querySelector(".map-wrap"),
+      floorbar: this.shadowRoot.querySelector(".floorbar"),
+      offfloor: this.shadowRoot.querySelector(".offfloor"),
       img: this.shadowRoot.querySelector("img.map"),
       overlay: this.shadowRoot.querySelector("svg.overlay"),
       nomap: this.shadowRoot.querySelector(".nomap"),
@@ -555,17 +572,98 @@ class EufyCleanCard extends HTMLElement {
   // Pull the cleanable rooms from the vacuum entity's attributes (id + name). Both `rooms` and
   // `segments` carry the same shape; prefer `rooms`. All Eufy room ids are numeric.
   _rooms() {
+    const floors = this._floors();
+    if (floors.length) {
+      const floor = this._shownFloor();
+      return (this._segments || [])
+        .filter((s) => String(s.id).split(":")[0] === floor)
+        .map((s) => ({ id: String(s.id), name: s.name || `Room ${s.id}` }));
+    }
     const v = this._hass && this._hass.states[this._config.vacuum];
     const a = (v && v.attributes) || {};
     const raw = Array.isArray(a.rooms) && a.rooms.length ? a.rooms : Array.isArray(a.segments) ? a.segments : [];
     const out = [];
     for (const r of raw) {
       if (!r || r.id == null) continue;
-      const id = Number(r.id);
-      if (!Number.isFinite(id)) continue;
-      out.push({ id, name: r.name || `Room ${r.id}` });
+      if (!Number.isFinite(Number(r.id))) continue;
+      out.push({ id: String(Number(r.id)), name: r.name || `Room ${r.id}` });
     }
     return out;
+  }
+
+  // Maps known to the integration, from map-qualified segment ids: [{map, name}] in id order.
+  _floors() {
+    const seen = new Map();
+    for (const s of this._segments || []) {
+      const [map, room] = String(s.id).split(":");
+      if (room === undefined) continue;
+      if (!seen.has(map)) seen.set(map, s.group || `Map ${map}`);
+    }
+    return [...seen].map(([map, name]) => ({ map, name })).sort((a, b) => Number(a.map) - Number(b.map));
+  }
+
+  _activeMap() {
+    const id = this._resolveSiblingEntity("sensor", "_active_map");
+    const st = id && this._hass.states[id];
+    return st && !["unknown", "unavailable", ""].includes(st.state) ? String(st.state) : null;
+  }
+
+  _shownFloor() {
+    const floors = this._floors().map((f) => f.map);
+    if (this._floor && floors.includes(this._floor)) return this._floor;
+    const active = this._activeMap();
+    return active && floors.includes(active) ? active : floors[0] || null;
+  }
+
+  // Refetch all maps' rooms when the active map or its room list changes.
+  _syncSegments() {
+    const v = this._hass.states[this._config.vacuum];
+    const a = (v && v.attributes) || {};
+    const sig = `${this._activeMap()}|${JSON.stringify(a.rooms || a.segments || [])}`;
+    if (sig === this._segSig) return;
+    this._segSig = sig;
+    this._hass
+      .callWS({ type: "vacuum/get_segments", entity_id: this._config.vacuum })
+      .then((r) => {
+        this._segments = (r && r.segments) || [];
+        this._syncDynamic();
+      })
+      .catch(() => {
+        this._segments = [];
+      });
+  }
+
+  _selectFloor(map) {
+    if (map === this._shownFloor()) return;
+    this._floor = map;
+    this._sel = [];
+    this._roomPins = {};
+    this._roomIdKey = null;
+    this._syncDynamic();
+  }
+
+  _syncFloors() {
+    const floors = this._floors();
+    const shown = this._shownFloor();
+    const key = floors.map((f) => `${f.map}=${f.name}`).join("|");
+    if (key !== this._floorKey) {
+      this._floorKey = key;
+      this._els.floorbar.innerHTML = "";
+      for (const f of floors) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.map = f.map;
+        b.textContent = f.name;
+        b.addEventListener("click", () => this._selectFloor(f.map));
+        this._els.floorbar.appendChild(b);
+      }
+    }
+    for (const b of this._els.floorbar.children) b.classList.toggle("on", b.dataset.map === shown);
+    this._els.floorbar.hidden = floors.length < 2 || this._mode !== "rooms";
+    const active = this._activeMap();
+    const off = this._mode === "rooms" && floors.length > 1 && !!active && shown !== active;
+    this._els.offfloor.hidden = !off;
+    if (this._hasCamera()) this._els.mapWrap.style.display = off ? "none" : "";
   }
 
   _fanOptions() {
@@ -701,17 +799,22 @@ class EufyCleanCard extends HTMLElement {
       return;
     }
     // Only real, listed rooms are selectable; background/unmapped pixels resolve to nothing.
-    const room = rid === null ? null : this._lastRooms.find((r) => r.id === rid);
+    const active = this._activeMap();
+    const room =
+      rid === null
+        ? null
+        : this._lastRooms.find((r) => r.id === `${active}:${rid}` || r.id === String(rid));
     if (!room) {
       this._setStatus("No room there — tap inside a room.");
       return;
     }
-    this._roomPins[rid] = { nx, ny };
-    this._toggleRoom(rid);
-    if (this._sel.includes(rid)) {
+    const key = room.id;
+    this._roomPins[key] = { nx, ny };
+    this._toggleRoom(key);
+    if (this._sel.includes(key)) {
       this._setStatus(`${room.name} added`);
     } else {
-      delete this._roomPins[rid];
+      delete this._roomPins[key];
       this._renderOverlay();
       this._setStatus(`${room.name} removed`);
     }
@@ -946,6 +1049,9 @@ class EufyCleanCard extends HTMLElement {
       }
     }
 
+    this._syncSegments();
+    this._syncFloors();
+
     // rooms — full rebuild only when the room-ID SET changes; a pure rename updates labels in
     // place so an open per-room dropdown isn't torn down mid-interaction.
     const rooms = this._rooms();
@@ -956,8 +1062,7 @@ class EufyCleanCard extends HTMLElement {
       // drop selection/config/pins for rooms that no longer exist (ids are numeric; object keys
       // are strings, so coerce before the Set check)
       this._sel = this._sel.filter((id) => ids.has(id));
-      for (const k of Object.keys(this._roomCfg)) if (!ids.has(Number(k))) delete this._roomCfg[k];
-      for (const k of Object.keys(this._roomPins)) if (!ids.has(Number(k))) delete this._roomPins[k];
+      for (const k of Object.keys(this._roomPins)) if (!ids.has(k)) delete this._roomPins[k];
       this._rebuildRooms(rooms);
       this._roomIdKey = idKey;
     } else {
@@ -1089,7 +1194,7 @@ class EufyCleanCard extends HTMLElement {
     if (!this._hass || this._sel.length === 0) return;
     const rooms = this._sel.map((id) => {
       const c = this._roomCfg[id] || this._defaultRoomCfg();
-      const r = { id: Number(id) };
+      const r = { id };
       if (c.clean_mode) r.clean_mode = c.clean_mode;
       if (c.fan_speed) r.fan_speed = c.fan_speed;
       if (c.water_level) r.water_level = c.water_level;
@@ -1103,7 +1208,7 @@ class EufyCleanCard extends HTMLElement {
     // Any per-room customization → send the rich per-room payload (CUSTOMIZE). Otherwise a plain
     // room_ids list → a GENERAL clean (matches the integration's own "don't force CUSTOMIZE" rule).
     const hasCustom = rooms.some((r) => Object.keys(r).length > 1);
-    const params = hasCustom ? { rooms } : { room_ids: this._sel.map(Number) };
+    const params = hasCustom ? { rooms } : { room_ids: [...this._sel] };
     this._dispatching = true;
     this._syncControls();
     try {

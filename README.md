@@ -293,6 +293,13 @@ target:
 
 Default scenes are typically 1–3; custom scenes start at 4+. Find IDs in the **Scene/Task** select entity.
 
+### Multiple floors in the bundled card
+
+When the integration knows several maps, the card shows a button per floor
+(map name from the robot). Pick a floor, select its rooms and hit Clean: the
+integration loads that map first. The live map only shows the floor the robot
+is on; other floors are selected from the list.
+
 ### Room clean passes (x1 / x2)
 
 Robots with a room list get a **Clean Passes** select (`x1` / `x2`), like the
