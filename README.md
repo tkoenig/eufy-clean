@@ -293,6 +293,12 @@ target:
 
 Default scenes are typically 1–3; custom scenes start at 4+. Find IDs in the **Scene/Task** select entity.
 
+### Room clean passes (x1 / x2)
+
+Robots with a room list get a **Clean Passes** select (`x1` / `x2`), like the
+app's toggle. It applies to the Clean Room select, `vacuum.clean_area` and
+`room_clean` without an explicit `clean_times`, and is restored after a restart.
+
 ### Whole-house clean count (x1 / x2)
 
 Use `start_auto` with `clean_times: 2` to request two whole-house cleaning passes.

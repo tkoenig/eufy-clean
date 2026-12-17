@@ -30,6 +30,7 @@ def mock_coordinator():
     coordinator.data = VacuumState()
     coordinator.async_send_command = AsyncMock()
     coordinator.build_device_command = MagicMock(return_value={"cmd": "val"})
+    coordinator.room_clean_times = 1
     return coordinator
 
 

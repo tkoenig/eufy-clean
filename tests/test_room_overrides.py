@@ -73,6 +73,7 @@ def _coord(room_overrides=None, p2p_rooms=None):
     c.data.map_id = 3
     c.resolve_map_id.return_value = 3
     c.build_device_command = MagicMock(return_value={"152": "encoded"})
+    c.room_clean_times = 1
     c.async_send_command = AsyncMock()
     c.device_info = MagicMock()
     return c

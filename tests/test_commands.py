@@ -169,6 +169,13 @@ def test_other_models_keep_one_based_room_order(model, tuya_transport):
     assert [(room.id, room.order) for room in rooms] == [(6, 1), (0, 2), (2, 3)]
 
 
+def test_room_clean_passes_clean_times():
+    """The app's x2 toggle maps to SelectRoomsClean.clean_times."""
+    command = build_command("room_clean", model="T2080A", room_ids=[4], map_id=2, clean_times=2)
+    rooms_clean = decode(ModeCtrlRequest, command[DPS_MAP["PLAY_PAUSE"]]).select_rooms_clean
+    assert rooms_clean.clean_times == 2
+
+
 # ── zone (select-zones) clean ────────────────────────────────────────
 
 

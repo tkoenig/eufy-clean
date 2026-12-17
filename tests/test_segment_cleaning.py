@@ -39,6 +39,7 @@ def _mock_coordinator():
 
     coordinator.async_send_command = AsyncMock()
     coordinator.build_device_command = MagicMock(return_value={"152": "encoded_cmd"})
+    coordinator.room_clean_times = 1
     return coordinator
 
 

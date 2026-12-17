@@ -12,6 +12,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from ._orphan_cleanup import prune_orphan_entities
@@ -87,7 +88,7 @@ async def async_setup_entry(
         # SuctionLevelSelectEntity's set_fan_speed is a supported legacy command,
         # and CleaningPatternSelectEntity is scalar-only (dropped for legacy by
         # filter_supported_entities anyway).
-        candidates = [
+        candidates: list[SelectEntity] = [
             SuctionLevelSelectEntity(coordinator),
             CleaningPatternSelectEntity(coordinator),
         ]
@@ -149,6 +150,7 @@ async def async_setup_entry(
         # override supplied through the options flow.
         if coordinator.receives_map or coordinator.room_name_overrides:
             candidates.append(RoomSelectEntity(coordinator))
+            candidates.append(CleanPassesSelectEntity(coordinator))
 
         entities.extend(filter_supported_entities(coordinator, candidates))
 
@@ -443,10 +445,45 @@ class RoomSelectEntity(CoordinatorEntity[EufyCleanCoordinator], SelectEntity):
             map_id,
         )
 
-        command = self.coordinator.build_device_command("room_clean", room_ids=[room_id], map_id=map_id)
+        command_kwargs: dict[str, Any] = {"room_ids": [room_id], "map_id": map_id}
+        if self.coordinator.room_clean_times > 1:
+            command_kwargs["clean_times"] = self.coordinator.room_clean_times
+        command = self.coordinator.build_device_command("room_clean", **command_kwargs)
         await self.coordinator.async_send_command(command)
         self.coordinator.set_active_cleaning_targets(room_ids=[room_id])
 
+        self.async_write_ha_state()
+
+
+class CleanPassesSelectEntity(
+    CoordinatorEntity[EufyCleanCoordinator], RestoreEntity, SelectEntity
+):
+    """Passes per room for room and area cleans, like the app's x1/x2 toggle."""
+
+    supported_api_types = (API_TYPE_NOVEL,)
+    _OPTIONS = {"x1": 1, "x2": 2}
+
+    def __init__(self, coordinator: EufyCleanCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.device_id}_clean_passes"
+        self._attr_has_entity_name = True
+        self._attr_name = "Clean Passes"
+        self._attr_icon = "mdi:repeat"
+        self._attr_options = list(self._OPTIONS)
+        self._attr_device_info = coordinator.device_info
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last and last.state in self._OPTIONS:
+            self.coordinator.room_clean_times = self._OPTIONS[last.state]
+
+    @property
+    def current_option(self) -> str:
+        return f"x{self.coordinator.room_clean_times}"
+
+    async def async_select_option(self, option: str) -> None:
+        self.coordinator.room_clean_times = self._OPTIONS[option]
         self.async_write_ha_state()
 
 

@@ -162,6 +162,7 @@ class EufyCleanCoordinator(DataUpdateCoordinator[VacuumState]):
         # frames on the biz/ stream and persisted; backs the Active Map selector.
         self.last_seen_maps: dict[int, str] = {}
         self.map_rooms: dict[int, list[dict[str, Any]]] = {}
+        self.room_clean_times = 1
         self._store = Store(hass, 1, f"{DOMAIN}.{self.device_id}")
         self._map_data_chan_id: int | None = None
         self._map_data: MapData | None = None

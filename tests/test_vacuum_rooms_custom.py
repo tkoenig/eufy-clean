@@ -23,6 +23,7 @@ def mock_coordinator():
     coordinator.resolve_map_id.return_value = 1
     coordinator.async_send_command = AsyncMock()
     coordinator.build_device_command = MagicMock(return_value={"cmd": "val"})
+    coordinator.room_clean_times = 1
     return coordinator
 
 
@@ -36,6 +37,20 @@ async def test_room_clean_standard(mock_coordinator):
 
     mock_coordinator.build_device_command.assert_called_once_with("room_clean", room_ids=[1], map_id=1)
     mock_coordinator.async_send_command.assert_called_once_with({"cmd": "val"})
+
+
+@pytest.mark.asyncio
+async def test_room_clean_uses_selected_passes(mock_coordinator):
+    """Two passes go into both the room customization and the clean command."""
+    mock_coordinator.room_clean_times = 2
+    entity = RoboVacMQTTEntity(mock_coordinator)
+
+    await entity.async_send_command("room_clean", params={"room_ids": [1]})
+
+    custom_call, clean_call = mock_coordinator.build_device_command.call_args_list
+    assert custom_call.args == ("set_room_custom",)
+    assert custom_call.kwargs["clean_times"] == 2
+    assert clean_call.kwargs == {"room_ids": [1], "map_id": 1, "mode": "CUSTOMIZE", "clean_times": 2}
 
 
 @pytest.mark.asyncio

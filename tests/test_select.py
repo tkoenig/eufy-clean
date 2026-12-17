@@ -15,6 +15,7 @@ from custom_components.robovac_mqtt.select import (
     CleaningModeSelectEntity,
     DockSelectEntity,
     HeightDetectionSelectEntity,
+    CleanPassesSelectEntity,
     MapSelectEntity,
     MopIntensitySelectEntity,
     RoomSelectEntity,
@@ -36,6 +37,7 @@ def mock_coordinator():
     coordinator.api_type = "novel"
     coordinator.async_send_command = AsyncMock()
     coordinator.build_device_command = MagicMock(return_value={"cmd": "val"})
+    coordinator.room_clean_times = 1
     coordinator.set_active_scene = MagicMock()
     coordinator.set_active_cleaning_targets = MagicMock()
     coordinator.last_update_success = True
@@ -174,6 +176,44 @@ async def test_room_select_entity(mock_coordinator):
     )
     mock_coordinator.async_send_command.assert_called_with({"cmd": "val"})
     mock_coordinator.set_active_cleaning_targets.assert_called_with(room_ids=[10])
+
+
+@pytest.mark.asyncio
+async def test_clean_passes_select_entity(mock_coordinator):
+    """x1/x2 sets the passes used by room selects and area cleans."""
+    mock_coordinator.data.rooms = [{"id": 10, "name": "Kitchen"}]
+    mock_coordinator.resolve_map_id.return_value = 1
+    passes = CleanPassesSelectEntity(mock_coordinator)
+    passes.async_write_ha_state = MagicMock()
+
+    assert passes.options == ["x1", "x2"]
+    assert passes.current_option == "x1"
+
+    await passes.async_select_option("x2")
+    assert mock_coordinator.room_clean_times == 2
+    assert passes.current_option == "x2"
+
+    room = RoomSelectEntity(mock_coordinator)
+    room.hass = MagicMock()
+    room.async_write_ha_state = MagicMock()
+    await room.async_select_option("Kitchen (ID: 10)")
+    mock_coordinator.build_device_command.assert_called_with(
+        "room_clean", room_ids=[10], map_id=1, clean_times=2
+    )
+
+
+@pytest.mark.asyncio
+async def test_clean_passes_restores_last_state(mock_coordinator):
+    """The chosen passes survive a restart."""
+    passes = CleanPassesSelectEntity(mock_coordinator)
+    passes.hass = MagicMock()
+    last = MagicMock(state="x2")
+    with patch.object(passes, "async_get_last_state", AsyncMock(return_value=last)), patch(
+        "homeassistant.helpers.update_coordinator.CoordinatorEntity.async_added_to_hass",
+        AsyncMock(),
+    ):
+        await passes.async_added_to_hass()
+    assert mock_coordinator.room_clean_times == 2
 
 
 @pytest.mark.asyncio

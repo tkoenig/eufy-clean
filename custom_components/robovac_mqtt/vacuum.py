@@ -369,6 +369,9 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
         if "cleaning_intensity" in self.coordinator.data.received_fields:
             defaults["clean_intensity"] = self.coordinator.data.cleaning_intensity
 
+        if self.coordinator.room_clean_times > 1:
+            defaults["clean_times"] = self.coordinator.room_clean_times
+
         return defaults
 
     def _merge_room_clean_defaults(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -404,6 +407,8 @@ class RoboVacMQTTEntity(CoordinatorEntity[EufyCleanCoordinator], StateVacuumEnti
     ) -> None:
         """Send a room-clean command."""
         command_kwargs: dict[str, Any] = {"room_ids": room_ids, "map_id": map_id}
+        if self.coordinator.room_clean_times > 1:
+            command_kwargs["clean_times"] = self.coordinator.room_clean_times
         if mode != "GENERAL":
             command_kwargs["mode"] = mode
 
