@@ -392,7 +392,7 @@ type: custom:zone-clean-card
 vacuum: vacuum.eufy_omni_c28
 camera: camera.eufy_omni_c28_map
 # title: Zone Clean      # optional
-# selects:               # optional — defaults to auto-discovering the vacuum's selects
+# selects:               # optional — defaults to the vacuum's suction / mode / water / intensity selects
 #   - select.eufy_omni_c28_cleaning_mode
 #   - select.eufy_omni_c28_clean_speed
 ```
